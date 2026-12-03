@@ -48,7 +48,7 @@ def export_hdf(
         ) as out:
             for kmerlen, df in multikmerdict.items():
                 key = "k_" + str(kmerlen)
-                out.put(key, df, format="table")
+                out.put(key, df, format="table", track_times=False)
             if to_buffer:
                 return out._handle.get_file_image()
             else:

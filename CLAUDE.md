@@ -8,7 +8,7 @@ TamiPami identifies PAM/TAM recognition sequences of Cas/TnpB endonucleases from
 
 ## Setup and commands
 
-Dependencies are split deliberately: conda (`conda-requirements.txt`, includes **BBMap** which provides the external `bbmerge.sh` binary) then pip (`pip-requirements.txt`: streamlit, ortools, ckmeans, logomaker), then `pip install .`. Install order matters on Apple Silicon (Abseil conflicts with ortools). Python 3.13.
+Dependencies are split deliberately: conda (`conda-requirements.txt`, includes **BBMap** which provides the external `bbmerge.sh` binary) then pip (`pip-requirements.txt`: streamlit, ortools, ckmeans, logomaker), then `pip install .` (use `pip install ".[test]"` to also get pytest and pytest-mock). Install order matters on Apple Silicon (Abseil conflicts with ortools). Python 3.13.
 
 ```bash
 python -m pytest -q                                   # full suite (CI runs this before building Docker)

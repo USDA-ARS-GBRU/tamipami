@@ -38,7 +38,7 @@ jobs:
         run: |
           conda install -y -c conda-forge -c bioconda --file conda-requirements.txt
           pip install --no-cache-dir -r pip-requirements.txt
-          pip install --no-cache-dir .
+          pip install --no-cache-dir ".[test]"
 
       - name: Run tests
         run: python -m pytest -q
