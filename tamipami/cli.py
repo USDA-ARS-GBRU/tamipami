@@ -8,6 +8,7 @@ import os
 import sys
 import multiprocessing
 from pathlib import Path
+from typing import Optional
 
 import pandas as pd
 import matplotlib.pyplot as plt
@@ -21,6 +22,21 @@ from tamipami.config import config
 from tamipami._version import __version__
 
 logger = logging.getLogger(__name__)
+
+
+def _fraction_below_one(value: str) -> float:
+    x = float(value)
+    if not 0 <= x < 1:
+        raise argparse.ArgumentTypeError("must be at least 0 and less than 1")
+    return x
+
+
+def _nonnegative_float(value: str) -> float:
+    x = float(value)
+    if x < 0:
+        raise argparse.ArgumentTypeError("must be 0 or more")
+    return x
+
 
 def logger_setup(logfile: str, filemode: str = "w") -> None:
     logdir = os.path.dirname(logfile)
@@ -180,10 +196,44 @@ def myparser() -> argparse.ArgumentParser:
         type=cutoff_arg_validator,
         required=False,
         help=(
-            "Cutoff thresholds as a JSON dictionary with integer keys [3-5] and numeric values. "
+            "Z-score cutoffs as a JSON dictionary with integer keys [3-5] and numeric values. "
             'Example: \'{"3": 0.7, "4": 0.85, "5": 0.93}\'. '
             "Keys must be integers between 3 and 5. Values must be numbers. "
-            "If omitted, a cutoff is computed automatically for each length."
+            "If given, it replaces --selection. If omitted, the --selection rule is used."
+        ),
+    )
+    parser_predict.add_argument(
+        "--selection",
+        choices=["bh", "auto"],
+        default="bh",
+        help=(
+            "How k-mers are selected when --cutoff is not given. 'bh' selects the k-mers that are "
+            "depleted by more than --min_depletion at a Benjamini-Hochberg adjusted p-value <= 0.05, "
+            "testing only k-mers with at least --min_expected expected experimental reads, and "
+            "selects none when no k-mer qualifies. 'auto' selects the k-mers above a z-score "
+            "cutoff found by clustering the scores, which always selects some k-mers. "
+            "(default: %(default)s)"
+        ),
+    )
+    parser_predict.add_argument(
+        "--min_depletion",
+        type=_fraction_below_one,
+        default=pam.MIN_DEPLETION,
+        help=(
+            "Minimum depletion (0 <= value < 1) for the 'bh' selection: a k-mer is called only if it "
+            "is depleted by more than this fraction relative to the uncut k-mers. 0 tests for any "
+            "depletion. Assays that deplete strong sites only partly (short incubations) may need a "
+            "smaller value. (default: %(default)s)"
+        ),
+    )
+    parser_predict.add_argument(
+        "--min_expected",
+        type=_nonnegative_float,
+        default=pam.MIN_EXPECTED,
+        help=(
+            "Detection limit for the 'bh' selection: only k-mers whose expected experimental read "
+            "count with no depletion is at least this are tested. Below it a depletion cannot be "
+            "told from counting noise. (default: %(default)s)"
         ),
     )
     parser_predict.add_argument(
@@ -358,19 +408,29 @@ def _create_directories(outdir: str, subdir_list: list) -> str:
     return outdir
 
 
-def _mk_outputs(pamseqobj: pam.pamSeqExp, outdir: str, lenval: int, cutoff: float):
+def _mk_outputs(
+    pamseqobj: pam.pamSeqExp,
+    outdir: str,
+    lenval: int,
+    cutoff: Optional[float],
+    selected: Optional[list] = None,
+):
     """
     Generates and saves outputs for a given PAM/TAM sequence experiment.
 
     This function processes kmer data from a pamSeqExp object, generating a sequence
     motif logo, histogram plot, and degenerate sequence file for a specified kmer length
-    and cutoff. It saves these outputs to a specified directory.
+    and selection. It saves these outputs to a specified directory.
 
     Args:
         pamseqobj (pam.pamSeqExp): The pamSeqExp object containing multikmer data.
         outdir (str): The directory path where outputs will be saved.
         lenval (int): The kmer length to process.
-        cutoff (float): The z-score cutoff for filtering kmers.
+        cutoff (float | None): The z-score cutoff for filtering kmers. With `selected`, it is
+            only the position of the line in the histogram (None draws no line).
+        selected (list[str] | None): The selected k-mers. If None, the k-mers with a z-score at
+            or above `cutoff` are selected. An empty list selects nothing: the logo is skipped
+            and the degenerate file is empty.
 
     Raises:
         ValueError: If `outdir` is not a valid directory, `lenval` is not a positive
@@ -386,17 +446,28 @@ def _mk_outputs(pamseqobj: pam.pamSeqExp, outdir: str, lenval: int, cutoff: floa
     try:
         df = pamseqobj.multikmerdict[lenval]
         os.makedirs(os.path.join(outdir, str(lenval)), exist_ok=True)
-        fig = pamseqobj.make_logo(
-            length=lenval,
-            cutoff=cutoff,
-            score_type="zscore",
-            above=False,
-            filename=os.path.join(
-                outdir, str(lenval), "logo." + config["logo_file_type"]
-            ),
-        )
-        if fig is not None:
-            plt.close(fig)
+        if selected is not None:
+            filtered_df = df[df["kmers"].isin(selected)]
+        else:
+            filtered_df = df[df["zscore"] >= cutoff]
+        if filtered_df.empty:
+            logging.warning(
+                "Length %d: no k-mers are selected, so no logo or degenerate sequences are written.",
+                lenval,
+            )
+        else:
+            fig = pamseqobj.make_logo(
+                length=lenval,
+                cutoff=cutoff,
+                score_type="zscore",
+                above=False,
+                filename=os.path.join(
+                    outdir, str(lenval), "logo." + config["logo_file_type"]
+                ),
+                **({"kmers": filtered_df["kmers"].tolist()} if selected is not None else {}),
+            )
+            if fig is not None:
+                plt.close(fig)
         df.to_csv(os.path.join(outdir, str(lenval), "data.csv"), index=False)
         maxbins = config.get("histogram_bins", 100)
         tpio.histogram_plot(
@@ -405,8 +476,10 @@ def _mk_outputs(pamseqobj: pam.pamSeqExp, outdir: str, lenval: int, cutoff: floa
             cutoff=cutoff,
             filename=os.path.join(outdir, str(lenval), "histogram.html"),
         )
-        filtered_df = df[df["zscore"] >= cutoff]
-        dseqs, proven = degenerate.solve_degenerates(filtered_df["kmers"].tolist())
+        if filtered_df.empty:
+            dseqs, proven = [], True
+        else:
+            dseqs, proven = degenerate.solve_degenerates(filtered_df["kmers"].tolist())
         if not proven:
             logging.warning(
                 "Length %d: the degenerate sequences are an exact cover of the selected k-mers "
@@ -434,9 +507,11 @@ def predict(args: argparse.Namespace = None) -> None:
     """
     Predicts TAM/PAM sites using input data from an HDF file or stream.
 
-    This function imports multikmer data, applies a cutoff value to filter
-    the data, and generates output directories and files for each kmer length.
-    If no cutoff is provided, it calculates cutoff breakpoints for each kmer length.
+    This function imports multikmer data, selects the k-mers, and generates output
+    directories and files for each kmer length. By default the selected k-mers are the
+    k-mers depleted by more than --min_depletion at BH q <= 0.05 above the --min_expected
+    detection limit; `--selection auto` uses a z-score
+    cutoff from clustering the scores, and `--cutoff` gives z-score cutoffs explicitly.
 
     Args:
         args (argparse.Namespace): Command-line arguments containing input
@@ -456,6 +531,7 @@ def predict(args: argparse.Namespace = None) -> None:
     pamseqobj = pam.pamSeqExp(multikmerdict=data)
     kmdkeys = pamseqobj.multikmerdict.keys()
 
+    selected = {}  # length -> selected k-mers; only for the BH selection
     if args.cutoff:
         cutoff = {int(key): value for key, value in args.cutoff.items()}
         if set(cutoff.keys()) != set(kmdkeys):
@@ -464,11 +540,37 @@ def predict(args: argparse.Namespace = None) -> None:
                 f"in the input {sorted(kmdkeys)}."
             )
     else:
-        cutoff = {
-            lenval: pamseqobj.find_breakpoint(length=lenval) for lenval in kmdkeys
-        }
-        logging.info(f"Computed cutoff: {cutoff}")
+        cutoff = {}
+        for lenval in kmdkeys:
+            df = pamseqobj.multikmerdict[lenval]
+            if args.selection == "bh" and "is_statistically_cut" in df.columns:
+                mask = pamseqobj.selected_mask(
+                    lenval, None, args.max_fraction, args.min_depletion, args.min_expected
+                )
+                selected[lenval] = df.loc[mask, "kmers"].tolist()
+                if "ctl_raw" in df.columns:
+                    warning = pam.coverage_warning(
+                        lenval, pam.coverage_summary(df, args.min_expected), args.min_expected
+                    )
+                    if warning:
+                        logging.warning(warning)
+                # only where the line is drawn in the histogram: the weakest selected k-mer
+                cutoff[lenval] = float(df.loc[mask, "zscore"].min()) if mask.any() else None
+                logging.info(
+                    "Length %d: %d k-mers are depleted beyond the threshold (BH q <= 0.05).",
+                    lenval, int(mask.sum()),
+                )
+            else:
+                if args.selection == "bh":
+                    logging.warning(
+                        "Length %d: the input has no significance column, so the automatic "
+                        "z-score cutoff is used.", lenval,
+                    )
+                cutoff[lenval] = pamseqobj.find_breakpoint(length=lenval)
+        logging.info(f"Cutoffs: {cutoff}")
     for lenval in kmdkeys:
+        if lenval in selected:
+            continue
         limited = pamseqobj.limit_cutoff(lenval, cutoff[lenval], args.max_fraction)
         if limited > cutoff[lenval]:
             logging.warning(
@@ -481,7 +583,8 @@ def predict(args: argparse.Namespace = None) -> None:
 
     for lenval in kmdkeys:
         _mk_outputs(
-            pamseqobj=pamseqobj, outdir=pd_out, lenval=lenval, cutoff=cutoff[lenval]
+            pamseqobj=pamseqobj, outdir=pd_out, lenval=lenval, cutoff=cutoff[lenval],
+            selected=selected.get(lenval),
         )
 
 

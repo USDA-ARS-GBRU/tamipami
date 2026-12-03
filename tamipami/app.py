@@ -107,8 +107,9 @@ with st.expander(label="Use Instructions", icon=":material/help_center:"):
                 3. If no library is selected, enter the target sequence and the orientation (5prime is PAM-Target, 3prime is Target-PAM (like spCas9)).
                 4. Select the maximum length to analyze. You can compare all smaller lengths once you have analyzed the data
                 5. Hit 'Submit'. This will process your files.
-                6. After you have hit 'Submit' you can explore your data interactively. The key interface is the Zscore slider bar. Moving that will set the 
-                cutoff value to separate kmers that cut from those that did not. This will update the histogram of sequence zscores, the table of reads  the degenerate sequences created and the sequence motif.
+                6. After you have hit 'Submit' you can explore your data interactively. By default the k-mers that are statistically depleted (BH-adjusted p-value <= 0.05) are
+                selected, and none are selected if no k-mer is significant. To choose a threshold yourself, switch the selection rule to "Z-score cutoff" and move the Zscore slider bar. 
+                The selection updates the histogram of sequence zscores, the table of reads, the degenerate sequences created and the sequence motif.
                 By default no more than the top 50% of k-mers can be selected; a lower cutoff is raised to that limit. Uncheck "Limit selection to the top 50% of k-mers" to remove it.
                 7. Be sure to explore each length tab, to select the PAM/TAM site best supported by your data.
                 8. Export the raw run data.
@@ -410,6 +411,39 @@ def main(args):
             ),
         )
 
+        selection_mode = st.radio(
+            "Selection rule",
+            ["Depleted beyond a threshold (BH q <= 0.05)", "Z-score cutoff (slider)"],
+            index=0,
+            horizontal=True,
+            key="selection_mode",
+            help=(
+                "The default selects the k-mers that are depleted by more than the minimum depletion "
+                "(Benjamini-Hochberg adjusted p-value <= 0.05) among the k-mers abundant enough to "
+                "test, and selects none if no k-mer qualifies. "
+                "The slider instead selects every k-mer at or above a z-score you choose."
+            ),
+        )
+        use_bh = selection_mode.startswith("Depleted")
+        min_depletion, min_expected = pam.MIN_DEPLETION, pam.MIN_EXPECTED
+        if use_bh:
+            c1, c2 = st.columns(2)
+            with c1:
+                min_depletion = st.number_input(
+                    "Minimum depletion", min_value=0.0, max_value=0.99, value=pam.MIN_DEPLETION,
+                    step=0.05, key="min_depletion",
+                    help="A k-mer is called only if it is depleted by more than this fraction relative to "
+                         "the uncut k-mers. 0 tests for any depletion; lower it when the assay depletes "
+                         "strong sites only partly (short incubations).",
+                )
+            with c2:
+                min_expected = st.number_input(
+                    "Detection limit (expected reads)", min_value=0.0, value=float(pam.MIN_EXPECTED),
+                    step=10.0, key="min_expected",
+                    help="Only k-mers whose expected experimental read count with no depletion is at "
+                         "least this are tested. Below it a depletion cannot be told from counting noise.",
+                )
+
         length_keys = list(st.session_state.pamexpobj.multikmerdict.keys())
         tablabels = [f"Length {x}" for x in length_keys]
         tabs = st.tabs(tablabels)
@@ -423,38 +457,55 @@ def main(args):
                     breakpoint_val = st.session_state.pamexpobj.find_breakpoint(length=key, type="zscore")
                     st.session_state[slider_key] = float(breakpoint_val)
 
-                slider, slidebutton = st.columns(
-                    spec=[0.8, 0.2], vertical_alignment="center"
-                )
-                with slider:
-                    st.slider(
-                        label="Select the Zscore cutoff:",
-                        min_value=float(df["zscore"].min()),
-                        max_value=float(df["zscore"].max()),
-                        key=slider_key,
+                bh_mask = None
+                if use_bh and "ctl_raw" in df.columns:
+                    bh_mask = st.session_state.pamexpobj.selected_mask(
+                        key, None, pam.MAX_SELECTED_FRACTION if limit_selection else None,
+                        min_depletion, min_expected,
                     )
-                with slidebutton:
-                    st.button(
-                        "Auto Split",
-                        on_click=update_slider,
-                        kwargs={"n": key, "sliderkey": slider_key},
-                        key=f"autosplit_{key}",
+                    cutoff = float(df.loc[bh_mask, "zscore"].min()) if bh_mask.any() else None
+                    warning = pam.coverage_warning(key, pam.coverage_summary(df, min_expected), min_expected)
+                    if warning:
+                        st.warning(warning)
+                    st.caption(
+                        f"{int(bh_mask.sum())} of {len(df)} k-mers are depleted by more than "
+                        f"{min_depletion:.0%} (BH-adjusted p-value <= 0.05, tested above {min_expected:g} "
+                        "expected reads). The line in the histogram "
+                        "marks the weakest selected k-mer."
                     )
-
-                cutoff = (
-                    st.session_state[slider_key]
-                    if slider_key in st.session_state
-                    else float(df["zscore"].min())
-                )
-                if limit_selection:
-                    limited = st.session_state.pamexpobj.limit_cutoff(length=key, cutoff=cutoff)
-                    if limited > cutoff:
-                        st.info(
-                            f"The cutoff was raised from {cutoff:.2f} to {limited:.2f} so that "
-                            f"only the top {pam.MAX_SELECTED_FRACTION:.0%} of k-mers are selected.",
-                            icon=":material/filter_alt:",
+                else:
+                    slider, slidebutton = st.columns(
+                        spec=[0.8, 0.2], vertical_alignment="center"
+                    )
+                    with slider:
+                        st.slider(
+                            label="Select the Zscore cutoff:",
+                            min_value=float(df["zscore"].min()),
+                            max_value=float(df["zscore"].max()),
+                            key=slider_key,
                         )
-                        cutoff = limited
+                    with slidebutton:
+                        st.button(
+                            "Auto Split",
+                            on_click=update_slider,
+                            kwargs={"n": key, "sliderkey": slider_key},
+                            key=f"autosplit_{key}",
+                        )
+
+                    cutoff = (
+                        st.session_state[slider_key]
+                        if slider_key in st.session_state
+                        else float(df["zscore"].min())
+                    )
+                    if limit_selection:
+                        limited = st.session_state.pamexpobj.limit_cutoff(length=key, cutoff=cutoff)
+                        if limited > cutoff:
+                            st.info(
+                                f"The cutoff was raised from {cutoff:.2f} to {limited:.2f} so that "
+                                f"only the top {pam.MAX_SELECTED_FRACTION:.0%} of k-mers are selected.",
+                                icon=":material/filter_alt:",
+                            )
+                            cutoff = limited
 
                 althist = tpio.histogram_plot(
                     df,
@@ -467,21 +518,27 @@ def main(args):
                 )
                 with hist:
                     st.altair_chart(althist)
-                filtered_df = df[df["zscore"] >= cutoff] if cutoff is not None else df
+                if bh_mask is not None:
+                    filtered_df = df[bh_mask]
+                else:
+                    filtered_df = df[df["zscore"] >= cutoff] if cutoff is not None else df
                 with degenerates:
-                    try:
-                        dseqs, proven = compute_degenerate(filtered_df["kmers"].tolist())
-                        st.dataframe({"PAM/TAM site": dseqs}, hide_index=True)
-                        if not proven:
-                            st.caption(
-                                ":material/info: These sequences cover the selection exactly, "
-                                "but are not verified as the smallest possible set: the solver "
-                                "reached its time limit first. Raising the cutoff usually allows "
-                                "a verified result.",
-                            )
-                    except Exception:
-                        logger.exception("Degenerate sequence calculation failed")
-                        st.warning("Could not compute degenerate sequences for this cutoff.")
+                    if filtered_df.empty:
+                        st.info("No k-mers are depleted beyond the threshold at this length.")
+                    else:
+                        try:
+                            dseqs, proven = compute_degenerate(filtered_df["kmers"].tolist())
+                            st.dataframe({"PAM/TAM site": dseqs}, hide_index=True)
+                            if not proven:
+                                st.caption(
+                                    ":material/info: These sequences cover the selection exactly, "
+                                    "but are not verified as the smallest possible set: the solver "
+                                    "reached its time limit first. Selecting fewer k-mers usually "
+                                    "allows a verified result.",
+                                )
+                        except Exception:
+                            logger.exception("Degenerate sequence calculation failed")
+                            st.warning("Could not compute degenerate sequences for this selection.")
 
                 st.subheader(f" Review filtered data for length {key}:")
                 column_config = {
@@ -508,12 +565,19 @@ def main(args):
                 st.subheader(
                     f" Review sequence motif for length {key} and selected cutoff:"
                 )
-                logo = st.session_state.pamexpobj.make_logo(
-                    length=key, cutoff=cutoff, score_type="zscore", above=False
-                )
+                if filtered_df.empty:
+                    st.write("No k-mers are selected, so there is no motif to show.")
+                else:
+                    logo = st.session_state.pamexpobj.make_logo(
+                        length=key,
+                        cutoff=cutoff,
+                        score_type="zscore",
+                        above=False,
+                        kmers=filtered_df["kmers"].tolist() if bh_mask is not None else None,
+                    )
 
-                st.pyplot(logo)
-                plt.close(logo)  # free the figure; Streamlit reruns would otherwise leak one per tab
+                    st.pyplot(logo)
+                    plt.close(logo)  # free the figure; Streamlit reruns would otherwise leak one per tab
 
         st.divider()
         st.markdown(

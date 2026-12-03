@@ -108,8 +108,7 @@ Tamipami Inputs | Tamipami results
 3. If no library is selected, enter the target sequence and the orientation (5prime is PAM-Target, 3prime is Target-PAM (like spCas9)).
 4. Select the maximum PAM/TAM length to analyze (3 to 5). Lengths 3 up to the maximum are all computed, and you can compare them in separate tabs after processing.
 5. Hit 'Submit'. This will process your files.
-6. After you have hit 'Submit' you can explore your data interactively. The key interface is the z-score slider bar. Moving that will set the 
-cutoff value to separate kmers that cut from those that did not. This will update the histogram of sequence z-scores, the table of reads the degenerate sequences created and the sequence motif.
+6. After you have hit 'Submit' you can explore your data interactively. By default the selected k-mers are the statistically depleted ones (Benjamini-Hochberg adjusted p-value <= 0.05 and z-score > 0), and none are selected if no k-mer is significant. To choose a threshold yourself, set the selection rule to "Z-score cutoff" and move the z-score slider. The selection updates the histogram of sequence z-scores, the table of reads, the degenerate sequences created and the sequence motif.
 By default at most the top 50% of k-mers can be selected; a lower cutoff is raised to that limit (uncheck "Limit selection to the top 50% of k-mers" to remove it). If the degenerate sequences are marked as not verified, they cover the selected k-mers exactly but the solver reached its time limit before proving that no smaller set exists.
 7. Be sure to explore each length tab, to select the PAM/TAM site best supported by your data.
 8. Export the raw run data.
@@ -160,13 +159,21 @@ options:
 ### Predict
 
 ```
-usage: tamipami predict [-h] [--input INPUT] [--cutoff CUTOFF] [--max_fraction MAX_FRACTION] --predict_out PREDICT_OUT
+usage: tamipami predict [-h] [--input INPUT] [--cutoff CUTOFF] [--selection {bh,auto}] [--min_depletion MIN_DEPLETION] [--min_expected MIN_EXPECTED] [--max_fraction MAX_FRACTION] --predict_out PREDICT_OUT
 
 options:
   -h, --help            show this help message and exit
   --input INPUT         An file containing the data from a TamiPami process run or downloaded data from the web app, if no input is provided STDIN will be assumed
-  --cutoff CUTOFF       Cutoff thresholds as a JSON dictionary with integer keys [3-5] and numeric values. Example: '{"3": 0.7, "4": 0.85, "5": 0.93}'. Keys must be integers between 3 and 5. Values
-                        must be numbers. If omitted, a cutoff is computed automatically for each length.
+  --cutoff CUTOFF       Z-score cutoffs as a JSON dictionary with integer keys [3-5] and numeric values. Example: '{"3": 0.7, "4": 0.85, "5": 0.93}'. Keys must be integers between 3 and 5. Values
+                        must be numbers. If given, it replaces --selection. If omitted, the --selection rule is used.
+  --selection {bh,auto}
+                        How k-mers are selected when --cutoff is not given. 'bh' selects the k-mers that are depleted by more than --min_depletion at a Benjamini-Hochberg adjusted p-value <= 0.05, testing only k-mers with at least --min_expected expected experimental reads, and
+                        selects none when no k-mer qualifies. 'auto' selects the k-mers above a z-score cutoff found by clustering the scores, which always selects some k-mers. (default: bh)
+  --min_depletion MIN_DEPLETION
+                        Minimum depletion (0 <= value < 1) for the 'bh' selection: a k-mer is called only if it is depleted by more than this fraction relative to the uncut k-mers. 0 tests for any
+                        depletion. (default: 0.1)
+  --min_expected MIN_EXPECTED
+                        Detection limit for the 'bh' selection: only k-mers whose expected experimental read count with no depletion is at least this are tested. (default: 50)
   --max_fraction MAX_FRACTION
                         The largest fraction of k-mers, ranked by z-score, that can be selected as PAM/TAM sites. A cutoff that would select more is raised to this limit. Use 1 to disable. (default:
                         0.5)
@@ -174,9 +181,11 @@ options:
                         A file directory containing the PAM/TAM and degenerate sequences identified
 ```
 
-#### Choosing a cutoff
+#### Choosing the selection
 
-Cutoffs are z-scores: a k-mer is selected as a PAM/TAM when its depletion z-score is at least the cutoff, so a higher cutoff selects fewer k-mers. The values in the usage text above are only examples of the JSON format. If `--cutoff` is omitted, `predict` chooses a cutoff for each length automatically, and this is a good place to start. The web app's z-score slider is the easiest way to see how a cutoff changes the selection before you commit to one.
+By default `predict` selects the k-mers that are depleted by more than `--min_depletion` (default 0.10, a fraction relative to the uncut k-mers) at a BH-adjusted p-value <= 0.05. Only k-mers whose expected experimental read count with no depletion is at least `--min_expected` (default 50) are tested, because below that a depletion cannot be told from counting noise; in practice this means roughly 100 or more reads per k-mer in the control. The limit applies to the smaller of the two libraries (the control count or the expected experimental count). When fewer than 90% of the k-mers at a length reach it, `predict` and the web app warn that the length is too deep for the data; use a shorter k-mer length or sequence more reads. The significance test, not a z-score threshold, defines the set, so a library with no qualifying k-mer gets no selection: `degenerate_pam_tam.csv` is empty and no logo is written for that length. Assays that deplete strong sites only partly (short incubations) may need a smaller `--min_depletion`; 0 tests for any depletion. At most the top 50% of k-mers by z-score can be selected (see `--max_fraction`). `--selection auto` gives the previous behavior, a z-score cutoff found by clustering the scores, which always selects some k-mers (see [`benchmark/zhang-TnpB`](benchmark/zhang-TnpB)).
+
+Cutoffs are z-scores: a k-mer is selected as a PAM/TAM when its depletion z-score is at least the cutoff, so a higher cutoff selects fewer k-mers. The values in the usage text above are only examples of the JSON format. If you give `--cutoff`, it replaces the selection rule. The web app's z-score slider is the easiest way to see how a cutoff changes the selection before you commit to one.
 
 If you provide `--cutoff`, it must contain every length present in the input file: a run with the default `--length 5` contains lengths 3, 4 and 5, so give all three, for example `--cutoff '{"3": 1.5, "4": 2.0, "5": 2.5}'` (illustrative values; look at `histogram.html` from an automatic run to pick your own). By default at most the top 50% of k-mers can be selected, and a lower cutoff is raised to that limit (see `--max_fraction`).
 
@@ -197,9 +206,9 @@ options:
 
 ## How the degenerate sequences are chosen
 
-The selected k-mers (those with a z-score at or above the cutoff) are summarized as a set of IUPAC degenerate sequences, for example `NGG` or `TTYN`. The set is *exact*: every k-mer that a degenerate sequence expands to is in the selection, and every selected k-mer is matched by exactly one sequence. Among all exact sets, TamiPami returns the one with the fewest sequences, then the fewest degenerate positions, then the fewest allowed bases in total.
+The selected k-mers (by default the k-mers depleted beyond the threshold, or those with a z-score at or above a cutoff you give) are summarized as a set of IUPAC degenerate sequences, for example `NGG` or `TTYN`. The set is *exact*: every k-mer that a degenerate sequence expands to is in the selection, and every selected k-mer is matched by exactly one sequence. Among all exact sets, TamiPami returns the one with the fewest sequences, then the fewest degenerate positions, then the fewest allowed bases in total.
 
-The search is done with the OR-Tools CP-SAT solver and a fixed (not wall-clock) time budget, so the same selection gives the same answer on any computer. When the solver proves that no better set exists, `proven_optimal` is `True` (the web app shows no note). When the time budget runs out first, you still get a valid exact cover, marked `proven_optimal = False` in `degenerate_pam_tam.csv` and flagged in the web app. A higher cutoff (fewer selected k-mers) normally gives a proven result. At the automatic cutoff the solver finishes in well under a second, and all tested selections of up to 25% of k-mers (up to 50% for k-mers of length 4 or less) were proven optimal. Validation against an independent solver, and timings, are in [`benchmark/degenerate_solver/README.md`](benchmark/degenerate_solver/README.md).
+The search is done with the OR-Tools CP-SAT solver and a fixed (not wall-clock) time budget, so the same selection gives the same answer on any computer. When the solver proves that no better set exists, `proven_optimal` is `True` (the web app shows no note). When the time budget runs out first, you still get a valid exact cover, marked `proven_optimal = False` in `degenerate_pam_tam.csv` and flagged in the web app. A higher cutoff (fewer selected k-mers) normally gives a proven result. With the automatic selection the solver finishes in well under a second, and all tested selections of up to 25% of k-mers (up to 50% for k-mers of length 4 or less) were proven optimal. Validation against an independent solver, and timings, are in [`benchmark/degenerate_solver/README.md`](benchmark/degenerate_solver/README.md).
 
 ## Data availability
 
@@ -210,7 +219,7 @@ The search is done with the OR-Tools CP-SAT solver and a fixed (not wall-clock) 
 
 ## Performance
 
-Detailed performance metrics for 7 datasets are found at [`benchmark/readme.md`](benchmark/readme.md). TL;DR on a 2023 laptop (Apple M2 Pro) the `process` step took about 6-18 seconds per dataset with v0.4.0 (8-29 seconds with v0.3.4), `predict` took 3-13 seconds and peak memory was about 300 MB. The web app tables in that file are from v0.3.4. Because the app does not cache FASTQ processing, every submission is a full run.
+Detailed performance metrics for 7 datasets are found at [`performance/`](https://github.com/USDA-ARS-GBRU/tamipami-benchmark/tree/main/performance) in the [tamipami-benchmark](https://github.com/USDA-ARS-GBRU/tamipami-benchmark) repository, which also holds the other benchmarks and the benchmark data. TL;DR on a 2023 laptop (Apple M2 Pro) the `process` step took about 6-18 seconds per dataset with v0.4.0 (8-29 seconds with v0.3.4), `predict` took 3-13 seconds and peak memory was about 300 MB. The web app tables in that file are from v0.3.4. Because the app does not cache FASTQ processing, every submission is a full run.
 
 ## Manuscript
 
