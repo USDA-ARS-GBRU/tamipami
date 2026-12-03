@@ -471,7 +471,7 @@ class pamSeqExp:
             df.groupby("grouped_kmer", as_index=False)
             .agg({"ctl_raw": "sum", "exp_raw": "sum"})
         )
-        grouped_df.rename(columns={"grouped_kmer": "kmers"}, inplace=True)
+        grouped_df = grouped_df.rename(columns={"grouped_kmer": "kmers"})
 
         # ---- Robust dtype handling for integer counts ----
         def _ensure_integer_counts(series: pd.Series, name: str) -> pd.Series:

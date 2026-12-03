@@ -183,7 +183,7 @@ options:
 
 #### Choosing the selection
 
-By default `predict` selects the k-mers that are depleted by more than `--min_depletion` (default 0.10, a fraction relative to the uncut k-mers) at a BH-adjusted p-value <= 0.05. Only k-mers whose expected experimental read count with no depletion is at least `--min_expected` (default 50) are tested, because below that a depletion cannot be told from counting noise; in practice this means roughly 100 or more reads per k-mer in the control. The limit applies to the smaller of the two libraries (the control count or the expected experimental count). When fewer than 90% of the k-mers at a length reach it, `predict` and the web app warn that the length is too deep for the data; use a shorter k-mer length or sequence more reads. The significance test, not a z-score threshold, defines the set, so a library with no qualifying k-mer gets no selection: `degenerate_pam_tam.csv` is empty and no logo is written for that length. Assays that deplete strong sites only partly (short incubations) may need a smaller `--min_depletion`; 0 tests for any depletion. At most the top 50% of k-mers by z-score can be selected (see `--max_fraction`). `--selection auto` gives the previous behavior, a z-score cutoff found by clustering the scores, which always selects some k-mers (see [`benchmark/zhang-TnpB`](benchmark/zhang-TnpB)).
+By default `predict` selects the k-mers that are depleted by more than `--min_depletion` (default 0.10, a fraction relative to the uncut k-mers) at a BH-adjusted p-value <= 0.05. Only k-mers whose expected experimental read count with no depletion is at least `--min_expected` (default 50) are tested, because below that a depletion cannot be told from counting noise; in practice this means roughly 100 or more reads per k-mer in the control. The limit applies to the smaller of the two libraries (the control count or the expected experimental count). When fewer than 90% of the k-mers at a length reach it, `predict` and the web app warn that the length is too deep for the data; use a shorter k-mer length or sequence more reads. The significance test, not a z-score threshold, defines the set, so a library with no qualifying k-mer gets no selection: `degenerate_pam_tam.csv` is empty and no logo is written for that length. Assays that deplete strong sites only partly (short incubations) may need a smaller `--min_depletion`; 0 tests for any depletion. At most the top 50% of k-mers by z-score can be selected (see `--max_fraction`). `--selection auto` gives the previous behavior, a z-score cutoff found by clustering the scores, which always selects some k-mers (see [`zhang_tnpb`](https://github.com/USDA-ARS-GBRU/tamipami-benchmark/tree/main/zhang_tnpb)).
 
 Cutoffs are z-scores: a k-mer is selected as a PAM/TAM when its depletion z-score is at least the cutoff, so a higher cutoff selects fewer k-mers. The values in the usage text above are only examples of the JSON format. If you give `--cutoff`, it replaces the selection rule. The web app's z-score slider is the easiest way to see how a cutoff changes the selection before you commit to one.
 
@@ -208,7 +208,7 @@ options:
 
 The selected k-mers (by default the k-mers depleted beyond the threshold, or those with a z-score at or above a cutoff you give) are summarized as a set of IUPAC degenerate sequences, for example `NGG` or `TTYN`. The set is *exact*: every k-mer that a degenerate sequence expands to is in the selection, and every selected k-mer is matched by exactly one sequence. Among all exact sets, TamiPami returns the one with the fewest sequences, then the fewest degenerate positions, then the fewest allowed bases in total.
 
-The search is done with the OR-Tools CP-SAT solver and a fixed (not wall-clock) time budget, so the same selection gives the same answer on any computer. When the solver proves that no better set exists, `proven_optimal` is `True` (the web app shows no note). When the time budget runs out first, you still get a valid exact cover, marked `proven_optimal = False` in `degenerate_pam_tam.csv` and flagged in the web app. A higher cutoff (fewer selected k-mers) normally gives a proven result. With the automatic selection the solver finishes in well under a second, and all tested selections of up to 25% of k-mers (up to 50% for k-mers of length 4 or less) were proven optimal. Validation against an independent solver, and timings, are in [`benchmark/degenerate_solver/README.md`](benchmark/degenerate_solver/README.md).
+The search is done with the OR-Tools CP-SAT solver and a fixed (not wall-clock) time budget, so the same selection gives the same answer on any computer. When the solver proves that no better set exists, `proven_optimal` is `True` (the web app shows no note). When the time budget runs out first, you still get a valid exact cover, marked `proven_optimal = False` in `degenerate_pam_tam.csv` and flagged in the web app. A higher cutoff (fewer selected k-mers) normally gives a proven result. With the automatic selection the solver finishes in well under a second, and all tested selections of up to 25% of k-mers (up to 50% for k-mers of length 4 or less) were proven optimal. Validation against an independent solver, and timings, are in [`degenerate_solver/README.md`](https://github.com/USDA-ARS-GBRU/tamipami-benchmark/blob/main/degenerate_solver/README.md).
 
 ## Data availability
 
@@ -219,8 +219,12 @@ The search is done with the OR-Tools CP-SAT solver and a fixed (not wall-clock) 
 
 ## Performance
 
-Detailed performance metrics for 7 datasets are found at [`performance/`](https://github.com/USDA-ARS-GBRU/tamipami-benchmark/tree/main/performance) in the [tamipami-benchmark](https://github.com/USDA-ARS-GBRU/tamipami-benchmark) repository, which also holds the other benchmarks and the benchmark data. TL;DR on a 2023 laptop (Apple M2 Pro) the `process` step took about 6-18 seconds per dataset with v0.4.0 (8-29 seconds with v0.3.4), `predict` took 3-13 seconds and peak memory was about 300 MB. The web app tables in that file are from v0.3.4. Because the app does not cache FASTQ processing, every submission is a full run.
+Detailed performance metrics for 7 datasets are found at [`performance/`](https://github.com/USDA-ARS-GBRU/tamipami-benchmark/tree/main/performance) in the [tamipami-benchmark](https://github.com/USDA-ARS-GBRU/tamipami-benchmark) repository, which also holds the other benchmarks and the benchmark data. TL;DR on a MacBook Pro (Apple M5 Pro, 15 cores, 24 GB), the `process` step took about 7-17 seconds per dataset with a peak memory of about 2 GB, and `predict` took 3-13 seconds with a peak memory of 0.35-1.3 GB. In the web app a full submission took 3-15 seconds with a server peak memory of 1.3-2.2 GB. Because the app does not cache FASTQ processing, every submission is a full run.
 
+
+## Recommended Sequencing Depth
+
+We reccommend using about 100,000 reads or read pairs (if paired end) each for the control and and the experimental libraries  is you want to analuze pams of up to length 5.  
 ## Manuscript
 
 TAMIPAMI: Software and methods for PAM/TAM identification in CRISPR and OMEGA gene editing systems. Carlos Orosco, Piyush K. Jain, Adam R. Rivers. 
@@ -229,7 +233,7 @@ bioRxiv 2026.05.15.725432; doi: https://doi.org/10.64898/2026.05.15.725432
 
 ## Version history
 
-See [`CHANGELOG.md`](CHANGELOG.md). Version 0.4.0 changes the z-score statistics, the cutoff limit and the degenerate-sequence solver, so results can differ slightly from v0.3.4 and from the numbers in the bioRxiv preprint.
+See [`CHANGELOG.md`](CHANGELOG.md). 
 
 ## Need more help?
 
