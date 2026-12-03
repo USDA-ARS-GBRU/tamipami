@@ -22,6 +22,116 @@ logger = logging.getLogger(__name__)
 # degenerate-sequence solve fast and provably minimal.
 MAX_SELECTED_FRACTION = 0.5
 
+# Default selection rule (see `select_kmers`). A k-mer is selected when it is depleted by more
+# than MIN_DEPLETION (BH q <= SELECTION_Q) and it is abundant enough to test: its expected
+# experimental count under no depletion must be at least MIN_EXPECTED reads.
+MIN_DEPLETION = 0.10
+MIN_EXPECTED = 50
+SELECTION_Q = 0.05
+
+
+def _bh_adjust(pvals: np.ndarray) -> np.ndarray:
+    """Benjamini-Hochberg adjusted p-values."""
+    pvals = np.asarray(pvals, dtype=float)
+    m = pvals.size
+    if m == 0:
+        return pvals
+    order = np.argsort(pvals)
+    bh = pvals[order] * m / np.arange(1, m + 1)
+    q_ranked = np.minimum(np.minimum.accumulate(bh[::-1])[::-1], 1.0)
+    q = np.empty_like(q_ranked)
+    q[order] = q_ranked
+    return q
+
+
+def _limiting_counts(df: pd.DataFrame) -> np.ndarray:
+    """
+    Reads per k-mer in the smaller of the two libraries, in expectation under no depletion.
+
+    The expected experimental count is ctl_raw * pi / (1 - pi), where pi is the experimental
+    read share among the k-mers that are not depleted (z < 2), so strongly depleted k-mers do
+    not bias the library ratio. The limiting count is the smaller of the control count and that
+    expected experimental count: a small experimental library lowers the second, a small
+    control lowers the first.
+    """
+    ctl = df["ctl_raw"].to_numpy(dtype=float)
+    exp = df["exp_raw"].to_numpy(dtype=float)
+    keep = df["zscore"].to_numpy(dtype=float) < 2.0
+    if keep.sum() < 8:
+        keep = np.ones(len(df), dtype=bool)
+    pi = float(exp[keep].sum() / max(ctl[keep].sum() + exp[keep].sum(), 1.0))
+    pi = min(max(pi, 1e-9), 1 - 1e-9)
+    return np.minimum(ctl, ctl * pi / (1.0 - pi))
+
+
+def coverage_summary(df: pd.DataFrame, min_expected: float = MIN_EXPECTED) -> dict:
+    """Read coverage of one k-mer length: how many k-mers are deep enough to be tested."""
+    limiting = _limiting_counts(df)
+    ctl = df["ctl_raw"].to_numpy(dtype=float)
+    n = len(df)
+    return {
+        "n_kmers": n,
+        "n_tested": int((limiting >= min_expected).sum()),
+        "fraction_tested": float((limiting >= min_expected).mean()) if n else 0.0,
+        "median_limiting_reads": float(np.median(limiting)) if n else 0.0,
+        "ctl_reads_per_kmer": float(ctl.sum() / n) if n else 0.0,
+        "limiting_library": "experimental" if float(np.median(limiting)) < float(np.median(ctl)) else "control",
+    }
+
+
+def coverage_warning(
+    length: int, summary: dict, min_expected: float = MIN_EXPECTED,
+    strong_below: float = 0.5, caution_below: float = 0.9,
+) -> Optional[str]:
+    """A warning for a k-mer length with too few reads to test most k-mers, else None."""
+    frac = summary["fraction_tested"]
+    if frac >= caution_below:
+        return None
+    advice = (
+        f"Use a shorter k-mer length or sequence more reads (about {min_expected:g} or more per "
+        f"k-mer in the {summary['limiting_library']} library). "
+    )
+    head = (
+        f"Length {length}: only {summary['n_tested']} of {summary['n_kmers']} k-mers "
+        f"({frac:.0%}) have at least {min_expected:g} reads in the smaller library "
+        f"(median {summary['median_limiting_reads']:.0f}); the rest cannot be tested and are never selected. "
+    )
+    if summary["n_tested"] == 0:
+        return head + "Nothing can be called at this length. " + advice
+    if frac < strong_below:
+        return head + "Results at this length are not reliable. " + advice
+    return head + advice
+
+
+def select_kmers(
+    df: pd.DataFrame,
+    min_depletion: float = MIN_DEPLETION,
+    min_expected: float = MIN_EXPECTED,
+    q: float = SELECTION_Q,
+) -> np.ndarray:
+    """
+    Boolean mask (row order of `df`) of the k-mers called as cut.
+
+    Two parameters on the compositional model of `pamSeqExp._combine_single_pair`:
+
+    * `min_expected` (detection limit): only k-mers whose expected experimental count under no
+      depletion, ctl_raw * pi / (1 - pi), is at least this are tested. pi is the experimental
+      read share among the k-mers that are not depleted (z < 2), so strongly depleted k-mers
+      do not bias the library ratio. Below the limit a depletion cannot be told from counting noise.
+    * `min_depletion` (delta): the test is H0 "depletion <= delta" instead of "no depletion",
+      i.e. the z-score is shifted by -ln(1 - delta). delta = 0 is the plain significance test.
+
+    The tested k-mers are BH-adjusted together; the call needs q <= `q` and a positive shifted z.
+    """
+    tested = _limiting_counts(df) >= float(min_expected)
+    shift = -np.log(1.0 - float(min_depletion)) if min_depletion > 0 else 0.0
+    var = df["sigma_left"].to_numpy(dtype=float) ** 2 + df["diff_se"].to_numpy(dtype=float) ** 2
+    zd = (df["diff"].to_numpy(dtype=float) - df["mu_left"].to_numpy(dtype=float) - shift) / np.sqrt(var)
+    qv = np.ones(len(df))
+    if tested.any():
+        qv[tested] = _bh_adjust(scipy.stats.norm.sf(zd[tested]))
+    return tested & (qv <= q) & (zd > 0)
+
 
 class pamSeqExp:
     """A class for managing and analyzing kmer count data from PAM/TAM sequencing experiments.
@@ -120,7 +230,12 @@ class pamSeqExp:
             )
 
         try:
-            refmc = composition.multi_replace(counts)
+            # Zeros are replaced by a fixed pseudo-count (alpha0 reads, the same Jeffreys-type
+            # prior the sampler uses), not by skbio's default (1/D)^2 proportion, which is a
+            # fraction of a read at low depth and many reads at high depth, so a k-mer with no
+            # reads got an arbitrary CLR. Capped so the replacement stays valid for tiny totals.
+            delta = min(float(getattr(self, "alpha0", 0.5)) / float(sum(counts)), 0.5 / len(counts))
+            refmc = composition.multi_replace(counts, delta=delta)
             clr = composition.clr(refmc).tolist()
         except Exception as e:
             logger.error(f"Error in processing kmer data: {e}")
@@ -145,9 +260,14 @@ class pamSeqExp:
         2) CLR per posterior draw; Diff = clr(control) - clr(experimental)
         3) Empirical null: HSM(diff_mean), sigma via left-fold reflection
             with inverse-variance weights (precision-weighted)
-        4) Per-component tests: z_j = (Δ̂_j - μ_L) / sqrt(σ_L^2 + SE_j^2)
+        4) Per-component tests: z_j = (Δ̂_j - μ_L) / sqrt(σ_L^2 + SE0_j^2), where SE0_j is the
+           standard error **under the null** (the experimental draw is centered on the shared
+           baseline, as in a score test), not at the observed abundance. An SE taken at the
+           observed abundance grows without bound as a k-mer is depleted toward zero reads
+           (Hauck-Donner effect), so fully depleted k-mers scored lower than partly depleted ones.
         5) BH-FDR
-        6) 95% credible intervals added (ci_lo, ci_hi)
+        6) 95% credible intervals added (ci_lo, ci_hi); `diff_se_alt` is the SE at the
+           observed abundance, used only for these intervals
         """
         # ----- Validate alignment -----
         kmers_exp = np.asarray(exper["kmers"])
@@ -194,6 +314,10 @@ class pamSeqExp:
 
         # Paired sampling loop
         deltas = np.empty((M_eff, D), dtype=float)
+        deltas_null = np.empty((M_eff, D), dtype=float)
+        # Separate stream for the null draw, so the observed-effect draws (and with them
+        # diff_mean and the credible intervals) are unchanged by it
+        rng_null = np.random.default_rng(None if seed is None else [seed, 1])
         for m in range(M_eff):
             # 1) Shared baseline draw
             b = rng.dirichlet(alpha_pool)
@@ -213,9 +337,16 @@ class pamSeqExp:
             log_pe = np.log(p_e); clr_e = log_pe - log_pe.mean()
             deltas[m] = clr_c - clr_e
 
+            # 5) Same control draw, experimental composition centered on the baseline (the
+            #    null of no depletion): its spread is the SE of the test
+            p_e0 = np.maximum(rng_null.dirichlet(k_exp_eff * b), p_floor)
+            log_pe0 = np.log(p_e0); clr_e0 = log_pe0 - log_pe0.mean()
+            deltas_null[m] = clr_c - clr_e0
+
         # Posterior summaries of the paired difference
         diff_mean = deltas.mean(axis=0)
-        diff_se   = deltas.std(axis=0, ddof=1)
+        diff_se_alt = deltas.std(axis=0, ddof=1)        # SE at the observed abundance (intervals only)
+        diff_se   = deltas_null.std(axis=0, ddof=1)     # SE under the null (test and sigma weights)
         ci_lo, ci_hi = np.quantile(deltas, [0.025, 0.975], axis=0)
 
         # ----- Empirical null: HSM on diff_mean -----
@@ -259,20 +390,11 @@ class pamSeqExp:
         # ----- Component-wise tests (right-tailed) -----
         var = sigma_left**2 + diff_se**2
         z   = (diff_mean - mu_left) / np.sqrt(var)
-        p   = scipy.stats.norm.sf(z)
+        p_z = scipy.stats.norm.sf(z)
 
-        # BH-FDR
-        def _bh_adjust(pvals: np.ndarray) -> np.ndarray:
-            m = pvals.size
-            order = np.argsort(pvals)
-            ranked = pvals[order]
-            bh = ranked * m / np.arange(1, m + 1)
-            q_ranked = np.minimum.accumulate(bh[::-1])[::-1]
-            q_ranked = np.minimum(q_ranked, 1.0)
-            q = np.empty_like(q_ranked)
-            q[order] = q_ranked
-            return q
+        p = p_z
 
+        # BH-FDR (plain significance, delta = 0; `select_kmers` adds the detection limit and delta)
         q = _bh_adjust(p)
         is_cut = (q <= 0.05) & (z > 0)
 
@@ -294,6 +416,7 @@ class pamSeqExp:
             # Effect & uncertainty from paired sampler
             "diff":   diff_mean,
             "diff_se": diff_se,
+            "diff_se_alt": diff_se_alt,
             "ci_lo":  ci_lo,
             "ci_hi":  ci_hi,
 
@@ -534,16 +657,52 @@ class pamSeqExp:
             return cutoff
         return max(float(cutoff), self.top_fraction_cutoff(length, max_fraction, type))
 
+    def selected_mask(
+        self,
+        length: int,
+        cutoff: Optional[float] = None,
+        max_fraction: Optional[float] = MAX_SELECTED_FRACTION,
+        min_depletion: float = MIN_DEPLETION,
+        min_expected: float = MIN_EXPECTED,
+    ) -> np.ndarray:
+        """
+        Boolean array, in row order of `multikmerdict[length]`, of the selected k-mers.
+
+        With `cutoff` None (the default selection) the selected k-mers are those called by
+        `select_kmers`: tested only above the `min_expected` detection limit, depleted by more
+        than `min_depletion` at BH q <= 0.05. The significance test, not a z-score threshold,
+        defines the set, so a library with no such k-mer selects none. With a `cutoff`, the
+        k-mers with z >= cutoff are selected. Either way, at most the top `max_fraction` of
+        k-mers by z-score are kept (None or 1: no limit).
+        """
+        df = self.multikmerdict[int(length)]
+        z = df["zscore"].to_numpy(dtype=float)
+        if cutoff is not None:
+            return z >= self.limit_cutoff(length, cutoff, max_fraction)
+        needed = {"ctl_raw", "exp_raw", "diff", "diff_se", "mu_left", "sigma_left", "zscore"}
+        if not needed.issubset(df.columns):
+            raise ValueError(
+                "The k-mer table lacks columns needed for the statistical selection; "
+                "pass a z-score cutoff."
+            )
+        mask = select_kmers(df, min_depletion=min_depletion, min_expected=min_expected)
+        if max_fraction is not None and max_fraction < 1:
+            mask = mask & (z >= self.top_fraction_cutoff(length, max_fraction))
+        return mask
+
     def make_logo(
         self,
         length: int,
-        cutoff: float,
+        cutoff: Optional[float],
         score_type: str = "zscore",
         above: bool = True,
         filename: str = None,
+        kmers: Optional[List[str]] = None,
     ) -> plt.Figure | None:
         """
         Generates and (optionally) saves a sequence motif logo based on kmer significance.
+
+        If `kmers` is given, the logo is built from exactly those k-mers and `cutoff` is ignored.
 
         Returns:
             matplotlib.figure.Figure if successful; None only if an unexpected error occurs.
@@ -557,7 +716,9 @@ class pamSeqExp:
                 raise ValueError(f"score_type '{score_type}' not found in DataFrame columns.")
 
             # Note: keep your original semantics — above=True selects < cutoff
-            if above:
+            if kmers is not None:
+                df_filtered = df[df["kmers"].isin(list(kmers))]
+            elif above:
                 df_filtered = df[df[score_type] < cutoff]
             else:
                 df_filtered = df[df[score_type] >= cutoff]

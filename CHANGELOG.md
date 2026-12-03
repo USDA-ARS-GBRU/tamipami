@@ -1,5 +1,39 @@
 # Changelog
 
+## v0.5.0
+
+Changes since v0.4.1. They change results: z-scores, the default selection and the degenerate sequences
+from v0.4.1 runs will not match exactly.
+
+### Changes that affect results
+
+- **Fully depleted k-mers.** The z-score test used a standard error computed at the
+  observed experimental abundance, which grows as the expected experimental count goes
+  to zero (the Hauck-Donner effect), so a k-mer that vanished from the experimental
+  library scored lower than one that was only partly depleted. The test standard error
+  is now computed under the null (experimental draws centered on the shared baseline);
+  the observed-abundance draws are kept only for the credible interval (`diff_se_alt`).
+  In the Zhang TnpB screen this recovers ISEfa4 (TTTAA z 2.7 to 67) and all 28 reference TAMs.
+- **Default selection is a tested, minimum-depletion call.** `predict` and the web app select
+  the k-mers that are depleted by more than `--min_depletion` (default 0.10) at a
+  Benjamini-Hochberg adjusted p-value <= 0.05, testing only k-mers whose expected
+  experimental count with no depletion is at least `--min_expected` (default 50). The
+  expected count uses the experimental read share of the k-mers that are not depleted,
+  so strongly depleted k-mers do not bias it. A library with no qualifying k-mer gets an
+  empty selection (empty `degenerate_pam_tam.csv`, no logo). The detection limit removes
+  false calls on low-count k-mers (Zhang no-signal runs with a 5-mer call: 12 of 36 to 1),
+  and the depletion floor removes the weakly depleted calls. `--selection auto` and the web
+  app's "Z-score cutoff" option restore the clustering cutoff; `--cutoff` still sets z-score
+  cutoffs explicitly. The top-50% limit still applies. New `pam.select_kmers()`,
+  `pamSeqExp.selected_mask()`; `make_logo()` takes `kmers`.
+- **Read-depth warnings.** The detection limit now applies to the smaller library: the control count or the expected experimental count, whichever is lower, must reach `--min_expected` (previously only the expected experimental count, so a shallow control was not caught). `predict` logs a warning, and the web app shows one above the length tab, when fewer than 90% of the k-mers at a length can be tested ("not reliable" below 50%). It names the limiting library and advises a shorter k-mer length or more reads. New `pam.coverage_summary()` and `pam.coverage_warning()`.
+
+### Changed
+
+- **Benchmarks moved.** The benchmark code, benchmark data and the HT-PAMDA comparison now live in
+  [tamipami-benchmark](https://github.com/USDA-ARS-GBRU/tamipami-benchmark), with their history. This repository keeps the
+  package, tests, assets and the `sample1k_*` example FASTQs. `benchmark/`, `data/metadata/` and `data/sim_data.py` were removed.
+
 ## v0.4.0
 
 Changes since v0.3.4. Several of them change results, so z-scores, cutoffs and
@@ -44,7 +78,7 @@ degenerate sequences from v0.3.4 runs will not match exactly.
 - **Python API.** New `degenerate.solve_degenerates()`, which returns the sequences and
   a `proven_optimal` flag. `seqs_to_degenerates()` is unchanged. New
   `pamSeqExp.limit_cutoff()` and `pamSeqExp.top_fraction_cutoff()`.
-- **Benchmarks.** `benchmark/degenerate_solver/` compares the degenerate solver with an
+- **Benchmarks.** `degenerate_solver/` (now in tamipami-benchmark) compares the degenerate solver with an
   independent global-optimum oracle on 2,365 test sets, and times selections of 5–100%
   of k-mers.
 
