@@ -13,7 +13,7 @@ from v0.4.1 runs will not match exactly.
   library scored lower than one that was only partly depleted. The test standard error
   is now computed under the null (experimental draws centered on the shared baseline);
   the observed-abundance draws are kept only for the credible interval (`diff_se_alt`).
-  In the Zhang TnpB screen this recovers ISEfa4 (TTTAA z 2.7 to 67) and all 28 reference TAMs.
+  In the Zhang TnpB screen this recovers ISEfa4 (TTTAA z 2.7 to 98) and all 28 reference TAMs.
 - **Default selection is a tested, minimum-depletion call.** `predict` and the web app select
   the k-mers that are depleted by more than `--min_depletion` (default 0.10) at a
   Benjamini-Hochberg adjusted p-value <= 0.05, testing only k-mers whose expected
