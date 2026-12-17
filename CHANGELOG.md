@@ -13,7 +13,7 @@ from v0.4.1 runs will not match exactly.
   library scored lower than one that was only partly depleted. The test standard error
   is now computed under the null (experimental draws centered on the shared baseline);
   the observed-abundance draws are kept only for the credible interval (`diff_se_alt`).
-  In the Zhang TnpB screen this recovers ISEfa4 (TTTAA z 2.7 to 98) and all 28 reference TAMs.
+  In the Xiang TnpB screen this recovers ISEfa4 (TTTAA z 2.7 to 98) and all 28 reference TAMs.
 - **Default selection is a tested, minimum-depletion call.** `predict` and the web app select
   the k-mers that are depleted by more than `--min_depletion` (default 0.10) at a
   Benjamini-Hochberg adjusted p-value <= 0.05, testing only k-mers whose expected
@@ -21,7 +21,7 @@ from v0.4.1 runs will not match exactly.
   expected count uses the experimental read share of the k-mers that are not depleted,
   so strongly depleted k-mers do not bias it. A library with no qualifying k-mer gets an
   empty selection (empty `degenerate_pam_tam.csv`, no logo). The detection limit removes
-  false calls on low-count k-mers (Zhang no-signal runs with a 5-mer call: 12 of 36 to 1),
+  false calls on low-count k-mers (Xiang no-signal runs with a 5-mer call: 12 of 36 to 1),
   and the depletion floor removes the weakly depleted calls. `--selection auto` and the web
   app's "Z-score cutoff" option restore the clustering cutoff; `--cutoff` still sets z-score
   cutoffs explicitly. The top-50% limit still applies. New `pam.select_kmers()`,
