@@ -4,6 +4,7 @@ import itertools
 import numpy as np
 import pandas as pd
 import pytest
+import scipy.stats
 
 from tamipami import candidates, cli, pam, tpio
 
@@ -142,3 +143,52 @@ def test_small_experimental_library_is_named_as_limiting():
     df["exp_raw"] = 30
     summary = pam.coverage_summary(df)
     assert summary["limiting_library"] == "experimental" and summary["n_tested"] == 0
+
+
+def _plain_only_table():
+    """TCAC-like case: TCA has plain q < 0.05 (any depletion) but is not depleted beyond 10% at q <= 0.05.
+
+    diff 0.25 gives z = 4.3 against the null but only 2.5 after the -ln(0.9) = 0.105 shift."""
+    df = _table(flagged=[], decoy=None)
+    df.loc[df.kmers == "TCA", "diff"] = 0.25
+    df["zscore"] = (df["diff"] - df["mu_left"]) / np.sqrt(df["sigma_left"] ** 2 + df["diff_se"] ** 2)
+    df["pvalue"] = scipy.stats.norm.sf(df["zscore"])
+    df["p_adjust_BH"] = pam._bh_adjust(df["pvalue"].to_numpy())
+    df["is_statistically_cut"] = (df["p_adjust_BH"] <= 0.05) & (df["zscore"] > 0)
+    return df
+
+
+def test_plot_flag_selected_mask_and_cli_agree(tmp_path):
+    df = _plain_only_table()
+    row = df[df.kmers == "TCA"].iloc[0]
+    assert row.p_adjust_BH < 0.05 and row.is_statistically_cut        # plain test calls it
+    assert pam.select_kmers(df, min_depletion=0.0)[df.kmers == "TCA"].all()
+    obj = pam.pamSeqExp(multikmerdict={3: df})
+    mask = obj.selected_mask(3)                                          # default delta = 10%
+    assert not mask.any()                                                # shifted q > 0.05
+    # plot colors the selection, not the plain flag
+    chart = tpio.histogram_plot(df, 20, selected=mask, legend_title=pam.selection_legend())
+    spec = chart.to_dict()
+    assert spec["encoding"]["color"]["field"] == "selected"
+    assert spec["encoding"]["color"]["legend"]["title"] == "Depleted > 10%, BH q <= 0.05"
+    flags = [r["selected"] for r in spec["datasets"][spec["data"]["name"]]]
+    assert flags == mask.tolist()
+    # CLI selects the same k-mers and writes the same flags in the histogram
+    out = _run_predict(tmp_path, df)
+    assert pd.read_csv(out / "degenerate_pam_tam.csv").empty
+    html = (out / "histogram.html").read_text()
+    assert '"selected":true' not in html.replace(" ", "")
+    assert "Depleted > 10%, BH q <= 0.05" in html
+    # delta = 0 selects it everywhere
+    (tmp_path / "d0").mkdir()
+    out0 = _run_predict(tmp_path / "d0", df, "--min_depletion", "0")
+    assert list(pd.read_csv(out0 / "degenerate_pam_tam.csv")["PAM/TAM site"]) == ["TCA"]
+    assert '"selected":true' in (out0 / "histogram.html").read_text().replace(" ", "")
+
+
+def test_plot_without_selection_keeps_plain_flag():
+    df = _plain_only_table()
+    spec = tpio.histogram_plot(df, 20).to_dict()
+    assert spec["encoding"]["color"]["field"] == "is_statistically_cut"
+    with pytest.raises(ValueError):
+        tpio.histogram_plot(df, 20, selected=[True])

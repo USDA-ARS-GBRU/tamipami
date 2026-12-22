@@ -414,6 +414,7 @@ def _mk_outputs(
     lenval: int,
     cutoff: Optional[float],
     selected: Optional[list] = None,
+    legend_title: Optional[str] = None,
 ):
     """
     Generates and saves outputs for a given PAM/TAM sequence experiment.
@@ -431,6 +432,8 @@ def _mk_outputs(
         selected (list[str] | None): The selected k-mers. If None, the k-mers with a z-score at
             or above `cutoff` are selected. An empty list selects nothing: the logo is skipped
             and the degenerate file is empty.
+        legend_title (str | None): The histogram legend title naming the selection rule.
+            The histogram colors exactly the selected k-mers.
 
     Raises:
         ValueError: If `outdir` is not a valid directory, `lenval` is not a positive
@@ -475,6 +478,8 @@ def _mk_outputs(
             maxbins=maxbins,
             cutoff=cutoff,
             filename=os.path.join(outdir, str(lenval), "histogram.html"),
+            selected=df["kmers"].isin(filtered_df["kmers"]).to_numpy(),
+            legend_title=legend_title or (f"z-score >= {cutoff:.2f}" if cutoff is not None else None),
         )
         if filtered_df.empty:
             dseqs, proven = [], True
@@ -585,6 +590,7 @@ def predict(args: argparse.Namespace = None) -> None:
         _mk_outputs(
             pamseqobj=pamseqobj, outdir=pd_out, lenval=lenval, cutoff=cutoff[lenval],
             selected=selected.get(lenval),
+            legend_title=pam.selection_legend(args.min_depletion) if lenval in selected else None,
         )
 
 
