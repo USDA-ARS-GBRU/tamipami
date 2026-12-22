@@ -16,6 +16,7 @@ import tempfile
 import logging
 
 import matplotlib.pyplot as plt
+import numpy as np
 
 from tamipami.config import config
 from tamipami import pam
@@ -507,10 +508,17 @@ def main(args):
                             )
                             cutoff = limited
 
+                if bh_mask is not None:
+                    plot_mask, legend_title = bh_mask, pam.selection_legend(min_depletion)
+                else:
+                    plot_mask = (df["zscore"] >= cutoff).to_numpy() if cutoff is not None else np.ones(len(df), dtype=bool)
+                    legend_title = f"z-score >= {cutoff:.2f}" if cutoff is not None else "All k-mers"
                 althist = tpio.histogram_plot(
                     df,
                     maxbins=config["histogram_bins"],
                     cutoff=cutoff,  # Always pass the cutoff, even on tab change
+                    selected=plot_mask,
+                    legend_title=legend_title,
                 )
 
                 hist, degenerates = st.columns(
@@ -550,10 +558,10 @@ def main(args):
                     "diff": st.column_config.NumberColumn("Difference", format="%.2f", help="The difference in CLR values: control minus experimental libraries (positive values indicate depletion)"),
                     "zscore": st.column_config.NumberColumn("Z-score", format="%.2f", help="The z-score for the k-mer, calulated from s.d and mean of a folded distribution of the uncut peak  ",),
                     "pvalue": st.column_config.NumberColumn("p-value", format="%.3e", help="The p-value for the k-mer"),
-                    "p_adjust_BH": st.column_config.NumberColumn("p-adj (BH)", format="%.3e", help="The Benjamini-Hochberg adjusted p-value for the k-mer"),
-                    "is_statistically_cut": st.column_config.CheckboxColumn("Stat Cut", help="Indicates if the k-mer is statistically significant"),
+                    "p_adjust_BH": st.column_config.NumberColumn("p-adj (BH)", format="%.3e", help="The Benjamini-Hochberg adjusted p-value of the plain test for any depletion (delta = 0) over all k-mers. The selection uses a stricter test (depleted by more than the minimum depletion, tested k-mers only), so a k-mer can have a small value here and not be selected."),
+                    "is_statistically_cut": st.column_config.CheckboxColumn("Stat Cut", help="Plain significance: BH-adjusted p-value <= 0.05 for any depletion (delta = 0). It is not the selection; this table lists the selected k-mers."),
                     "true_percent_depleted": st.column_config.NumberColumn("True Depleted %", format="%.1f%%", help="The percentage of uncorrected depleted k-mers"),
-                    "shrunk_percent_depleted": st.column_config.NumberColumn("Shrunk Depleted %", format="%.1f%%", help="The depletion percentage for k-mers that are statistically cut (BH-adjusted p-value <= 0.05 and Z-score > 0); all other k-mers are set to 0"),
+                    "shrunk_percent_depleted": st.column_config.NumberColumn("Shrunk Depleted %", format="%.1f%%", help="The depletion percentage for k-mers that pass the plain significance test (BH-adjusted p-value <= 0.05 for any depletion, and Z-score > 0); all other k-mers are set to 0. This does not apply the minimum depletion or detection limit."),
                 }
                 st.dataframe(
                     filtered_df,

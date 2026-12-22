@@ -5,6 +5,7 @@ import tempfile
 import logging
 import os
 
+import numpy as np
 import pandas as pd
 import altair as alt
 
@@ -142,10 +143,17 @@ def histogram_plot(
     source: pd.DataFrame, 
     maxbins: int, 
     cutoff: float = None, 
-    filename: str = None
+    filename: str = None,
+    selected=None,
+    legend_title: str = None,
 ) -> alt.Chart:
     """
     Generates a histogram plot from a pandas DataFrame using Altair with a relative overlay legend.
+
+    Bars are coloured by `selected`, a boolean array in row order of `source` marking the k-mers
+    the analysis actually selects (see `pam.select_kmers`), with the legend "Selected" / "Not
+    selected". Without `selected` they are coloured by the plain significance flag
+    `is_statistically_cut` (BH q <= 0.05 for any depletion). `legend_title` states the rule used.
     """
     # Input validation
     if not isinstance(source, pd.DataFrame):
@@ -155,6 +163,17 @@ def histogram_plot(
     if cutoff is not None and not isinstance(cutoff, (int, float)):
         raise ValueError("`cutoff` must be a number if provided.")
 
+    color_field = "is_statistically_cut"
+    true_label, false_label = "Significant", "Not Significant"
+    title = legend_title or "BH < 0.05"
+    if selected is not None:
+        selected = np.asarray(selected, dtype=bool)
+        if selected.shape != (len(source),):
+            raise ValueError("`selected` must be a boolean array with one value per row of `source`.")
+        source = source.assign(selected=selected)
+        color_field = "selected"
+        true_label, false_label = "Selected", "Not selected"
+
     # Base chart with bars
     chart = (
         alt.Chart(source)
@@ -163,18 +182,18 @@ def histogram_plot(
             alt.X("zscore", bin=alt.BinParams(maxbins=maxbins)),
             y="count()",
             color=alt.Color(
-                "is_statistically_cut:N",
+                f"{color_field}:N",
                 scale=alt.Scale(
                     # Domain values must match the underlying dataframe column types exactly
                     domain=[True, False], 
                     range=["red", "blue"]
                 ),
                 legend=alt.Legend(
-                    title="BH < 0.05",
+                    title=title,
                     # Explicitly override the label names without using any string expressions
                     labelAlign="left",
                     values=[True, False],
-                    labelExpr="datum.value ? 'Significant' : 'Not Significant'"
+                    labelExpr=f"datum.value ? '{true_label}' : '{false_label}'"
                 )
             )
 

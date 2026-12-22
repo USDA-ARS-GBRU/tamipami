@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.5.1
+
+A display fix; z-scores, p-values and the selection are unchanged.
+
+### Fixed
+
+- **Histogram colors the selection.** The k-mer histogram (web app and `predict`'s `histogram.html`) colored bars by
+  `is_statistically_cut`, the plain test for any depletion (BH q <= 0.05 over all k-mers), while the default selection
+  tests depletion beyond `--min_depletion` among the tested k-mers. A k-mer with a small plain q could be colored
+  significant yet not selected (AmaTnpB TCAC: plain q 0.010, shifted q 0.52). Bars are now colored by the k-mers that are
+  actually selected (the `select_kmers` mask, honoring `--min_depletion`, `--min_expected` and the top-50% limit; the
+  z-score cutoff in cutoff mode), with the legend "Selected" / "Not selected" under a title naming the rule, e.g.
+  "Depleted > 10%, BH q <= 0.05". `tpio.histogram_plot()` takes `selected` and `legend_title`; without `selected` it
+  still uses `is_statistically_cut`. Selection, z-scores and p-values are unchanged. The `p_adjust_BH`,
+  `is_statistically_cut` and `shrunk_percent_depleted` columns keep the plain test, and the web app's column help says so.
+
 ## v0.5.0
 
 Changes since v0.4.1. They change results: z-scores, the default selection and the degenerate sequences
@@ -13,7 +29,7 @@ from v0.4.1 runs will not match exactly.
   library scored lower than one that was only partly depleted. The test standard error
   is now computed under the null (experimental draws centered on the shared baseline);
   the observed-abundance draws are kept only for the credible interval (`diff_se_alt`).
-  In the Zhang TnpB screen this recovers ISEfa4 (TTTAA z 2.7 to 67) and all 28 reference TAMs.
+  In the Xiang TnpB screen this recovers ISEfa4 (TTTAA z 2.7 to 98) and all 28 reference TAMs.
 - **Default selection is a tested, minimum-depletion call.** `predict` and the web app select
   the k-mers that are depleted by more than `--min_depletion` (default 0.10) at a
   Benjamini-Hochberg adjusted p-value <= 0.05, testing only k-mers whose expected
@@ -21,7 +37,7 @@ from v0.4.1 runs will not match exactly.
   expected count uses the experimental read share of the k-mers that are not depleted,
   so strongly depleted k-mers do not bias it. A library with no qualifying k-mer gets an
   empty selection (empty `degenerate_pam_tam.csv`, no logo). The detection limit removes
-  false calls on low-count k-mers (Zhang no-signal runs with a 5-mer call: 12 of 36 to 1),
+  false calls on low-count k-mers (Xiang no-signal runs with a 5-mer call: 12 of 36 to 1),
   and the depletion floor removes the weakly depleted calls. `--selection auto` and the web
   app's "Z-score cutoff" option restore the clustering cutoff; `--cutoff` still sets z-score
   cutoffs explicitly. The top-50% limit still applies. New `pam.select_kmers()`,

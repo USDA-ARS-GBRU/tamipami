@@ -103,6 +103,11 @@ def coverage_warning(
     return head + advice
 
 
+def selection_legend(min_depletion: float = MIN_DEPLETION, q: float = SELECTION_Q) -> str:
+    """Histogram legend title naming the test `select_kmers` applies."""
+    return f"Depleted > {min_depletion:.0%}, BH q <= {q:g}"
+
+
 def select_kmers(
     df: pd.DataFrame,
     min_depletion: float = MIN_DEPLETION,
